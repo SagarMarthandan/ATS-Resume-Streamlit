@@ -15,8 +15,10 @@ env/
 .streamlit/
 
 # ATS Base Files
-Base Files/
+Base\ Files/
 base_files/
+[Bb]ase\ [Ff]iles/
+
 
 # Operating System
 .DS_Store
