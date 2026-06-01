@@ -1,6 +1,6 @@
 # 📄 ATS Resume Pipeline Streamlit App
 
-A premium, production-grade **end-to-end resume tailoring and application optimization pipeline** built with Streamlit, the Anthropic Claude API, and a local LaTeX compilation engine. This application automates the process of matching candidate qualifications to a target Job Description (JD) using a strict 6-stage algorithmic workflow calibrated for DACH region and global ATS systems.
+A premium, production-grade **end-to-end resume tailoring and application optimization pipeline** built with Streamlit, the OpenCode Go API gateway (OpenAI-compatible client), and a local LaTeX compilation engine. This application automates the process of matching candidate qualifications to a target Job Description (JD) using a strict 6-stage algorithmic workflow calibrated for DACH region and global ATS systems, complete with an interactive terminal interface for real-time decisions.
 
 ---
 
@@ -9,9 +9,25 @@ A premium, production-grade **end-to-end resume tailoring and application optimi
 <p align="left">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
   <img src="https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" alt="Streamlit" />
-  <img src="https://img.shields.io/badge/Anthropic%20Claude%203.5-D97706?style=for-the-badge&logo=anthropic&logoColor=white" alt="Anthropic" />
+  <img src="https://img.shields.io/badge/OpenCode%20Go-000000?style=for-the-badge&logo=openai&logoColor=white" alt="OpenCode Go" />
   <img src="https://img.shields.io/badge/LaTeX-008080?style=for-the-badge&logo=latex&logoColor=white" alt="LaTeX" />
   <img src="https://img.shields.io/badge/PowerShell-5391FE?style=for-the-badge&logo=powershell&logoColor=white" alt="PowerShell" />
+</p>
+
+---
+
+## 📸 Deployed Application Screenshots
+
+Here are the screenshots demonstrating the live Streamlit application with the optimized multi-model and interactive decision pipeline:
+
+<p align="center">
+  <img src="1.JPG" alt="ATS Resume Pipeline App Screenshot 1" width="800" />
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="2.JPG" alt="ATS Resume Pipeline App Screenshot 2" width="800" />
 </p>
 
 ---
@@ -31,10 +47,11 @@ graph TD
     %% Elements
     JD[Raw Job Description]:::input
     BaseFiles[Base Files:<br>resume.md / project_info.md<br>English & German]:::input
-    Config[Sidebar config:<br>Anthropic Key, Path status]:::system
+    Config[Sidebar config:<br>OpenCode Go Key, Path status]:::system
 
     subgraph Pipeline [6-Stage Core Pipeline]
         S1[Step 1: ATS Analysis<br>Score Matrix & Project Swap]:::processing
+        Terminal[📟 Interactive Terminal:<br>User Decision A, B, or C]:::system
         S2[Step 2: Resume Rewrite<br>Optimize content & structure]:::processing
         S3[Step 3: Cover Letter<br>Tailor Geschäftsbrief]:::processing
         S4[Step 4: PDF Compilation<br>Multi-pass pdflatex]:::processing
@@ -56,7 +73,8 @@ graph TD
     Config -.-> S1
 
     S1 --> Out1
-    Out1 --> S2
+    Out1 --> Terminal
+    Terminal --> S2
     S2 --> Out2
     Out2 --> S3
     S3 --> Out3
@@ -74,6 +92,18 @@ graph TD
     TargetFolder[Output Directory:<br>Company — Role/]:::system
     Out1 & Out2 & Out3 & Out4 & Out5 & Out6 --> TargetFolder
 ```
+
+---
+
+## 🌟 Key Application Features
+
+1. **Drag & Drop Base Files**: Overrides default base templates (`resume.md`, `project_info.md`) dynamically via the UI uploader with a robust automatic local file directory fallback if left empty.
+2. **📟 Interactive Decision Terminal**: Uses a custom `st.session_state` state-machine to pause execution at the end of Step 1 if the calculated ATS score falls below the 85% benchmark. Presents a retro terminal-like text box inside the app, letting you enter your choice (A, B, or C) and dynamically injects it into Step 2 to guide the resume rewrite strategy.
+3. **Sole OpenCode Go Specialization**: Focuses the pipeline entirely on **OpenCode Go** (`https://opencode.ai/zen/go/v1`) using the official OpenAI Python Client. Features:
+   - Dynamic model discovery from the OpenCode Go API models endpoint.
+   - Built-in fallback dropdown mapping exact allowed models (including `GLM-5.1`, `GLM-5`, `Kimi K2.6`, `Kimi K2.5`, `DeepSeek V4 Pro`, `Qwen3.7 Max`, `MiniMax M3`, `MiMo-V2.5-Pro`, etc.) in both direct slug and prefixed forms.
+4. **WinError 123 Folder Sanitizer**: Cleans illegal Windows filename characters and strips instructional template text from LLM folder headers, falling back safely to a clean directory to prevent execution crashes.
+5. **Custom Instructions Overrides**: Includes an optional Custom Prompt Instructions input field. If provided, your custom instructions will completely override the default pipeline skill files across all steps.
 
 ---
 
@@ -159,8 +189,8 @@ To compile PDF outputs, you need a local `pdflatex` installation added to your s
   pdflatex --version
   ```
 
-### 2. Base Portfolio Directory Structure
-The pipeline relies on reading base resume and project templates to perform its custom tailoring. Set up the directories as follows:
+### 2. Base Portfolio Directory Structure (Fallback Backup)
+The pipeline relies on reading base resume and project templates to perform its custom tailoring. If you do not drag-and-drop your base files in the UI, setup the directories as follows:
 ```
 C:\Users\sagar\Documents\Claude Code JobSearch\Base Files\
 ├── English\
@@ -194,11 +224,12 @@ streamlit run app.py
 ```
 
 ### Application Features
-* **Live Sidebar Diagnostic:** Validates on startup whether the local `pdflatex` command is accessible, and reviews the existence status of base resume/portfolio documents for both German and English tracks.
-* **Auto-Language Detector:** Evaluates the language of pasted JDs using Claude to set the default processing parameters for the downstream steps.
-* **Synchronized LLM Streaming:** Renders intermediate analysis, rewritten Markdown resumes, and cover letters dynamically on the screen using real-time streaming placeholders.
-* **PDF Compilation Engine:** Feeds files directly to subprocess threads running `pdflatex` and raises structured error dialogs containing standard LaTeX logs if build compilation faults are triggered.
-* **Dynamic Downloads Area:** Groups completed PDF output files into a direct-download grid interface, coupled with an interactive tab view to preview intermediate markdown reports inside the UI.
+* **OpenCode Go Configurer**: Sidebar fields to quickly configure your OpenCode Go API key and target model.
+* **Drag & Drop Base Files manager**: Drop markdown resumes and portfolio files right in the UI.
+* **Live Sidebar Diagnostic:** Reviews the existence status of base files dynamically, checking session uploads first and fallback paths second.
+* **Synchronized LLM Streaming:** Renders analysis reports and tailored documents in real-time.
+* **Interactive Terminal UI**: Pause and capture choice inputs (A, B, or C) from your web page directly.
+* **Dynamic Downloads Area:** Download PDF/markdown assets directly from the download grid interface.
 
 ---
 

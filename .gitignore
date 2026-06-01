@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Environments
+.venv/
+venv/
+env/
+.env
+
+# Streamlit
+.streamlit/
+
+# ATS Base Files
+Base Files/
+base_files/
+
+# Operating System
+.DS_Store
+Thumbs.db

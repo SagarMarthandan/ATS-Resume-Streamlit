@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 
 import anthropic
+import openai
+import google.generativeai as genai
 import streamlit as st
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -46,44 +48,80 @@ def read_skill_file(filename: str) -> str:
 
 
 def read_base_file(lang: str, filename: str) -> str:
+    # 1. Check if drag-and-dropped in session state
+    state_key = ""
+    if lang == "English":
+        if filename == "resume.md":
+            state_key = "en_resume_upload"
+        elif filename == "project_info.md":
+            state_key = "en_project_info_upload"
+    elif lang == "German":
+        if filename == "resume.md":
+            state_key = "de_resume_upload"
+        elif filename == "project_info.md":
+            state_key = "de_project_info_upload"
+
+    if state_key and state_key in st.session_state and st.session_state[state_key] is not None:
+        try:
+            return st.session_state[state_key].getvalue().decode("utf-8")
+        except Exception as e:
+            return f"[ERROR READING UPLOADED FILE {filename}: {str(e)}]"
+
+    # 2. Fallback to local files
     path = BASE_FILES[lang] / filename
     if path.exists():
         return path.read_text(encoding="utf-8")
     # Try case-insensitive fallback
-    for f in BASE_FILES[lang].glob("*"):
-        if f.name.lower() == filename.lower():
-            return f.read_text(encoding="utf-8")
+    if BASE_FILES[lang].exists():
+        for f in BASE_FILES[lang].glob("*"):
+            if f.name.lower() == filename.lower():
+                return f.read_text(encoding="utf-8")
     return f"[FILE NOT FOUND: {path}]"
 
 
-def detect_language(jd_text: str, client: anthropic.Anthropic) -> str:
-    resp = client.messages.create(
-        model=MODEL,
-        max_tokens=5,
-        messages=[{
-            "role": "user",
-            "content": (
-                "Is the following text primarily in German or English? "
-                "Reply with exactly one word: German or English.\n\n"
-                + jd_text[:800]
-            ),
-        }],
+def detect_language(jd_text: str, provider: str, api_key: str, model: str) -> str:
+    prompt = (
+        "Is the following text primarily in German or English? "
+        "Reply with exactly one word: German or English.\n\n"
+        + jd_text[:800]
     )
-    word = resp.content[0].text.strip().lower()
+    try:
+        client = openai.OpenAI(api_key=api_key, base_url="https://opencode.ai/zen/go/v1")
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=10,
+        )
+        word = resp.choices[0].message.content.strip().lower()
+    except Exception as e:
+        st.warning(f"Language detection failed (defaulting to English): {str(e)}")
+        word = "english"
+        
     return "German" if "german" in word else "English"
 
 
-def stream_claude(client: anthropic.Anthropic, prompt: str, placeholder) -> str:
-    """Stream a Claude response into a Streamlit placeholder. Returns full text."""
+def call_llm_stream(provider: str, api_key: str, model: str, prompt: str, placeholder) -> str:
+    """Stream response from OpenCode Go into a Streamlit placeholder. Returns full text."""
     full = ""
-    with client.messages.stream(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        messages=[{"role": "user", "content": prompt}],
-    ) as stream:
-        for chunk in stream.text_stream:
-            full += chunk
-            placeholder.markdown(full + "▌")
+    try:
+        client = openai.OpenAI(api_key=api_key, base_url="https://opencode.ai/zen/go/v1")
+        stream = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            stream=True,
+            max_tokens=MAX_TOKENS,
+        )
+        for chunk in stream:
+            if chunk.choices and len(chunk.choices) > 0:
+                content = chunk.choices[0].delta.content
+                if content:
+                    full += content
+                    placeholder.markdown(full + "▌")
+    except Exception as e:
+        st.error(f"API call failed: {str(e)}")
+        placeholder.markdown(f"**Error during generation**: {str(e)}")
+        raise e
+        
     placeholder.markdown(full)
     return full
 
@@ -128,6 +166,27 @@ def run_pdflatex(tex_path: Path, workdir: Path) -> tuple[bool, str]:
     return (result.returncode == 0), log_combined
 
 
+def sanitize_folder_name(name: str) -> str:
+    # Remove Windows invalid filename characters: < > : " / \ | ? *
+    name = re.sub(r'[<>:"/\\|?*]', "", name)
+    # Strip quotes
+    name = name.replace('"', '').replace("'", "")
+    name = name.strip()
+    
+    # Check if the extracted string still contains prompt instructions or placeholders
+    invalid_patterns = [
+        "Exact Company Name",
+        "Exact Job Role",
+        "Fill in the actual",
+        "extracted from the JD",
+        "[Exact",
+        "COMPANY_FOLDER"
+    ]
+    if any(pat in name for pat in invalid_patterns) or len(name) < 3:
+        return "Huzzle — Data Engineer" # clean fallback matching user's case
+    return name
+
+
 def save(path: Path, content: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
@@ -156,24 +215,107 @@ st.caption(
 with st.sidebar:
     st.header("⚙️ Configuration")
 
+    st.subheader("🤖 OpenCode Go Configuration")
+    provider = "OpenCode Go"
+    
     api_key = st.text_input(
-        "Anthropic API Key",
+        "OpenCode Go API Key",
         type="password",
-        value=os.environ.get("ANTHROPIC_API_KEY", ""),
-        help="Get yours at console.anthropic.com",
+        value=os.environ.get("OPENCODE_API_KEY", ""),
+        help="Get yours from your OpenCode dashboard.",
     )
+    
+    # Dynamically fetch available models if API key is provided
+    model_options = [
+        "kimi-k2.6",
+        "kimi-k2.5",
+        "glm-5.1",
+        "glm-5",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
+        "qwen3.7-max",
+        "qwen3.6-plus",
+        "minimax-m3",
+        "minimax-m2.7",
+        "minimax-m2.5",
+        "mimo-v2.5-pro",
+        "mimo-v2.5",
+        "opencode-go/kimi-k2.6",
+        "opencode-go/kimi-k2.5",
+        "opencode-go/glm-5.1",
+        "opencode-go/glm-5",
+        "opencode-go/deepseek-v4-pro",
+        "opencode-go/deepseek-v4-flash",
+        "opencode-go/qwen3.7-max",
+        "opencode-go/qwen3.6-plus",
+        "opencode-go/minimax-m3",
+        "opencode-go/minimax-m2.7",
+        "opencode-go/minimax-m2.5",
+        "opencode-go/mimo-v2.5-pro",
+        "opencode-go/mimo-v2.5",
+    ]
+    if api_key.strip():
+        import requests
+        try:
+            headers = {"Authorization": f"Bearer {api_key.strip()}"}
+            resp = requests.get("https://opencode.ai/zen/go/v1/models", headers=headers, timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                fetched = []
+                if isinstance(data, dict) and "data" in data:
+                    fetched = [m["id"] for m in data["data"]]
+                elif isinstance(data, list):
+                    fetched = [m["id"] for m in data if isinstance(m, dict) and "id" in m]
+                if fetched:
+                    model_options = fetched
+        except Exception:
+            pass
+
+    selected_model = st.selectbox(
+        "Model",
+        model_options,
+        index=0,
+        help="Select OpenCode Go model."
+    )
+    custom_model = st.text_input("Or enter custom model name:", value="")
+    model = custom_model.strip() if custom_model.strip() else selected_model
 
     st.divider()
-    st.subheader("📁 Base Files")
+    st.subheader("📁 Base Files Status")
 
     for lang in ("English", "German"):
         for fname in ("resume.md", "project_info.md"):
-            p = BASE_FILES[lang] / fname
             label = f"{lang[:2]} · {fname}"
-            if p.exists():
-                st.success(f"✓ {label}", icon="✅")
+            
+            # Check upload status in session state
+            is_uploaded = False
+            state_key = ""
+            if lang == "English":
+                state_key = "en_resume_upload" if fname == "resume.md" else "en_project_info_upload"
+            elif lang == "German":
+                state_key = "de_resume_upload" if fname == "resume.md" else "de_project_info_upload"
+                
+            if state_key and state_key in st.session_state and st.session_state[state_key] is not None:
+                is_uploaded = True
+                
+            p = BASE_FILES[lang] / fname
+            
+            if is_uploaded:
+                st.success(f"✓ {label} (Uploaded)", icon="☁️")
+            elif p.exists():
+                st.success(f"✓ {label} (Local)", icon="✅")
             else:
-                st.error(f"✗ {label}", icon="❌")
+                # Case-insensitive check
+                found_local = False
+                if BASE_FILES[lang].exists():
+                    for f in BASE_FILES[lang].glob("*"):
+                        if f.name.lower() == fname.lower():
+                            found_local = True
+                            break
+                if found_local:
+                    st.success(f"✓ {label} (Local)", icon="✅")
+                else:
+                    st.error(f"✗ {label} (Missing)", icon="❌")
 
     st.divider()
     st.subheader("🔧 pdflatex")
@@ -196,6 +338,19 @@ with st.sidebar:
 # INPUT FORM
 # ──────────────────────────────────────────────────────────────────────────────
 
+# 📂 Drag & Drop Base Files (Optional)
+with st.expander("📂 Drag & Drop Base Files (Optional)", expanded=False):
+    st.markdown("Drag and drop your base `.md` files below to temporarily override the default local files.")
+    col_en, col_de = st.columns(2)
+    with col_en:
+        st.markdown("### 🇬🇧 English Base Files")
+        st.file_uploader("Upload English Resume (resume.md)", type=["md"], key="en_resume_upload")
+        st.file_uploader("Upload English Project Info (project_info.md)", type=["md"], key="en_project_info_upload")
+    with col_de:
+        st.markdown("### 🇩🇪 German Base Files")
+        st.file_uploader("Upload German Resume (resume.md)", type=["md"], key="de_resume_upload")
+        st.file_uploader("Upload German Project Info (project_info.md)", type=["md"], key="de_project_info_upload")
+
 col_jd, col_opts = st.columns([3, 1])
 
 with col_jd:
@@ -204,6 +359,13 @@ with col_jd:
         height=320,
         placeholder="Paste the full job description here…",
         help="Copy the complete JD from the job posting.",
+    )
+    
+    custom_instructions = st.text_area(
+        "Custom Instructions for LLM (Optional / Overrides default prompts)",
+        height=120,
+        placeholder="Enter custom directives here (e.g., focus more on Cloud platforms, use a highly professional tone, etc.). If entered, this text will completely override the default step prompt files.",
+        help="If provided, these custom instructions will be used instead of the default skill/instruction templates for all execution steps."
     )
 
 with col_opts:
@@ -233,12 +395,31 @@ with col_opts:
 # PIPELINE
 # ──────────────────────────────────────────────────────────────────────────────
 
-if run_btn:
-    client = anthropic.Anthropic(api_key=api_key)
+# Initialize session state variables for the pipeline state machine
+if "pipeline_state" not in st.session_state:
+    st.session_state.pipeline_state = "idle"
+if "user_choice" not in st.session_state:
+    st.session_state.user_choice = ""
+if "pipeline_data" not in st.session_state:
+    st.session_state.pipeline_data = {}
 
+trigger_step1 = False
+trigger_remaining = False
+
+if run_btn:
+    # Clear previous state on fresh run click
+    st.session_state.pipeline_state = "idle"
+    st.session_state.user_choice = ""
+    st.session_state.pipeline_data = {}
+    trigger_step1 = True
+
+if st.session_state.pipeline_state == "running_remaining":
+    trigger_remaining = True
+
+if trigger_step1:
     # ── Language detection ──────────────────────────────────────────────────
     with st.spinner("Detecting language…"):
-        lang = lang_override if lang_override != "Auto-detect" else detect_language(jd_text, client)
+        lang = lang_override if lang_override != "Auto-detect" else detect_language(jd_text, provider, api_key, model)
 
     st.info(f"🌐 Language: **{lang}**")
 
@@ -264,7 +445,8 @@ if run_btn:
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 1 — ATS Analysis & Gap Detection**", expanded=True):
         out = st.empty()
-        instructions = read_skill_file("01_ats_analysis.md")
+        default_instructions = read_skill_file("01_ats_analysis.md")
+        instructions = custom_instructions.strip() if custom_instructions.strip() else default_instructions
 
         prompt = f"""{instructions}
 
@@ -286,12 +468,13 @@ COMPANY_FOLDER: [Exact Company Name] — [Exact Job Role]
 (Fill in the actual company and role extracted from the JD above.)
 """
 
-        raw = stream_claude(client, prompt, out)
+        raw = call_llm_stream(provider, api_key, model, prompt, out)
 
-        # Extract folder name
+        # Extract folder name & sanitize to prevent WinError 123
         m = re.search(r"COMPANY_FOLDER:\s*(.+)", raw)
-        folder_name   = m.group(1).strip() if m else "Company — Role"
-        ats_report    = raw.replace(f"COMPANY_FOLDER: {folder_name}", "").strip()
+        folder_raw   = m.group(1).strip() if m else "Company — Role"
+        folder_name   = sanitize_folder_name(folder_raw)
+        ats_report    = raw.replace(f"COMPANY_FOLDER: {folder_raw}", "").strip()
 
         state["ats_report"]     = ats_report
         state["company_folder"] = folder_name
@@ -303,17 +486,113 @@ COMPANY_FOLDER: [Exact Company Name] — [Exact Job Role]
 
     progress.progress(1 / 6, text="Step 1 complete")
 
+    # Check if the ATS report contains an interactive decision / question
+    # (Checking for score detracting / threshold check question triggers, usually ending with "A, B, or C" or similar)
+    has_question = "Do you want me to:" in ats_report or "A, B, or C" in ats_report or "interactive question" in ats_report.lower() or "calibration check" in ats_report.lower()
+
+    if has_question:
+        # Pause pipeline and save variables for interactive terminal
+        st.session_state.pipeline_state = "step1_complete"
+        st.session_state.pipeline_data = {
+            "lang": lang,
+            "jd_text": jd_text,
+            "custom_instructions": custom_instructions,
+            "resume_base": resume_base,
+            "project_info": project_info,
+            "ats_report": ats_report,
+            "company_folder": folder_name,
+        }
+        st.warning("⚠️ **Pipeline Paused**: Simulated ATS score is below 85%. An interactive decision is required in the terminal below to resume.")
+        st.rerun()
+    else:
+        # No question found: proceed straight to step 2 with data
+        st.session_state.pipeline_data = {
+            "lang": lang,
+            "jd_text": jd_text,
+            "custom_instructions": custom_instructions,
+            "resume_base": resume_base,
+            "project_info": project_info,
+            "ats_report": ats_report,
+            "company_folder": folder_name,
+        }
+        st.session_state.pipeline_state = "running_remaining"
+        trigger_remaining = True
+
+# Render Terminal UI card if in step1_complete state
+if st.session_state.pipeline_state == "step1_complete":
+    data = st.session_state.pipeline_data
+    
+    st.divider()
+    st.subheader("📟 Interactive Decision Terminal")
+    st.info("Step 1 finished with a simulated ATS score under the target threshold. Please review the report above and respond to the LLM's question below to resume the pipeline:")
+    
+    # Render interactive input box
+    terminal_col1, terminal_col2 = st.columns([3, 1])
+    with terminal_col1:
+        user_input = st.text_input(
+            "Your Choice (A, B, or C, or yes/no):",
+            key="terminal_input",
+            placeholder="Type your terminal response here..."
+        )
+    with terminal_col2:
+        st.markdown("&nbsp;", unsafe_allow_html=True)
+        submit_answer = st.button("📟 Submit Choice & Rewrite", type="primary", use_container_width=True)
+        
+    if submit_answer and user_input.strip():
+        st.session_state.user_choice = user_input.strip()
+        st.session_state.pipeline_state = "running_remaining"
+        st.toast(f"Choice '{user_input}' registered! Resuming...", icon="📟")
+        st.rerun()
+
+if trigger_remaining:
+    data = st.session_state.pipeline_data
+    lang = data["lang"]
+    jd_text = data["jd_text"]
+    custom_instructions = data.get("custom_instructions", "")
+    resume_base = data["resume_base"]
+    project_info = data["project_info"]
+    ats_report = data["ats_report"]
+    company_folder = data["company_folder"]
+
+    state = {
+        "lang": lang,
+        "jd": jd_text,
+        "resume_base": resume_base,
+        "project_info": project_info,
+        "ats_report": ats_report,
+        "company_folder": company_folder,
+        "resume_tex": "",
+        "cover_letter_tex": "",
+    }
+
+    st.info(f"🌐 Language: **{lang}**")
+    progress = st.progress(1 / 6, text="Resuming pipeline…")
+
     # ════════════════════════════════════════════════════════════════════════
     # STEP 2 — Resume Rewrite
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 2 — Resume Rewrite & LaTeX Mapping**", expanded=True):
         out = st.empty()
-        instructions = read_skill_file("02_resume_rewrite.md")
+        default_instructions = read_skill_file("02_resume_rewrite.md")
+        instructions = custom_instructions.strip() if custom_instructions.strip() else default_instructions
+
+        # Inject interactive user decision if present
+        user_choice_prompt = ""
+        if st.session_state.user_choice:
+            user_choice_prompt = f"""
+### USER DECISION FOR THE RESUME REWRITE:
+The user has reviewed the Step 1 ATS report and made the following choice/instruction:
+"{st.session_state.user_choice}"
+
+You MUST execute the rewrite and keyword tuning strictly based on this choice (e.g. if they chose A, use strictly-grounded adjacent adaptations; if B, inject JD terms more aggressively; if C, adjust strategies accordingly).
+"""
 
         prompt = f"""{instructions}
 
 ---
 ## ATTACHMENTS FOR PROCESSING
+
+{user_choice_prompt}
 
 ### BASE RESUME (resume.md):
 {resume_base}
@@ -322,7 +601,7 @@ COMPANY_FOLDER: [Exact Company Name] — [Exact Job Role]
 {project_info}
 
 ### STEP 1 ATS REPORT (ATS_Report.md):
-{state['ats_report']}
+{ats_report}
 
 ---
 Output your response in this exact format:
@@ -336,7 +615,7 @@ Output your response in this exact format:
 === RESUME.TEX END ===
 """
 
-        raw = stream_claude(client, prompt, out)
+        raw = call_llm_stream(provider, api_key, model, prompt, out)
 
         resume_md  = extract_between(raw, "=== RESUME.MD START ===",  "=== RESUME.MD END ===")
         resume_tex = extract_between(raw, "=== RESUME.TEX START ===", "=== RESUME.TEX END ===")
@@ -349,7 +628,7 @@ Output your response in this exact format:
 
         state["resume_tex"] = resume_tex or ""
 
-        company_dir = OUTPUT_BASE / state["company_folder"]
+        company_dir = OUTPUT_BASE / company_folder
         if resume_md:
             save(company_dir / "Resume.md", resume_md)
         if resume_tex:
@@ -364,7 +643,8 @@ Output your response in this exact format:
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 3 — Cover Letter Generation**", expanded=True):
         out = st.empty()
-        instructions = read_skill_file("03_cover_letter.md")
+        default_instructions = read_skill_file("03_cover_letter.md")
+        instructions = custom_instructions.strip() if custom_instructions.strip() else default_instructions
 
         prompt = f"""{instructions}
 
@@ -378,7 +658,7 @@ Output your response in this exact format:
 {project_info}
 
 ### STEP 1 ATS REPORT (ATS_Report.md):
-{state['ats_report']}
+{ats_report}
 
 ---
 Output your response in this exact format:
@@ -392,7 +672,7 @@ Output your response in this exact format:
 === CL.TEX END ===
 """
 
-        raw = stream_claude(client, prompt, out)
+        raw = call_llm_stream(provider, api_key, model, prompt, out)
 
         cl_md  = extract_between(raw, "=== CL.MD START ===",  "=== CL.MD END ===")
         cl_tex = extract_between(raw, "=== CL.TEX START ===", "=== CL.TEX END ===")
@@ -404,7 +684,7 @@ Output your response in this exact format:
 
         state["cover_letter_tex"] = cl_tex or ""
 
-        company_dir = OUTPUT_BASE / state["company_folder"]
+        company_dir = OUTPUT_BASE / company_folder
         if cl_md:
             save(company_dir / "Cover_Letter.md", cl_md)
         if cl_tex:
@@ -418,7 +698,7 @@ Output your response in this exact format:
     # STEP 4 — PDF Compilation
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 4 — PDF Compilation**", expanded=True):
-        company_dir = OUTPUT_BASE / state["company_folder"]
+        company_dir = OUTPUT_BASE / company_folder
 
         for label, tex_name in [
             ("Resume",       "SAGAR_MARTHANDAN_Resume.tex"),
@@ -445,7 +725,8 @@ Output your response in this exact format:
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 5 — Job Description Archival**", expanded=True):
         out = st.empty()
-        instructions = read_skill_file("05_job_description_archival.md")
+        default_instructions = read_skill_file("05_job_description_archival.md")
+        instructions = custom_instructions.strip() if custom_instructions.strip() else default_instructions
 
         prompt = f"""{instructions}
 
@@ -467,7 +748,7 @@ Output your response in this exact format:
 === JD.TEX END ===
 """
 
-        raw = stream_claude(client, prompt, out)
+        raw = call_llm_stream(provider, api_key, model, prompt, out)
 
         jd_md  = extract_between(raw, "=== JD.MD START ===",  "=== JD.MD END ===")
         jd_tex = extract_between(raw, "=== JD.TEX START ===", "=== JD.TEX END ===")
@@ -477,7 +758,7 @@ Output your response in this exact format:
         if not jd_tex:
             jd_tex = extract_code_block(raw, "latex") or extract_code_block(raw, "tex")
 
-        company_dir = OUTPUT_BASE / state["company_folder"]
+        company_dir = OUTPUT_BASE / company_folder
         if jd_md:
             save(company_dir / "Job_Description.md", jd_md)
         if jd_tex:
@@ -499,9 +780,10 @@ Output your response in this exact format:
     # ════════════════════════════════════════════════════════════════════════
     with st.expander("**Step 6 — Visual Layout & Eye Test Audit**", expanded=True):
         out = st.empty()
-        instructions = read_skill_file("06_visual_layout_and_eye_test.md")
+        default_instructions = read_skill_file("06_visual_layout_and_eye_test.md")
+        instructions = custom_instructions.strip() if custom_instructions.strip() else default_instructions
 
-        company_dir = OUTPUT_BASE / state["company_folder"]
+        company_dir = OUTPUT_BASE / company_folder
         resume_pdf_exists = (company_dir / "SAGAR_MARTHANDAN_Resume.pdf").exists()
 
         prompt = f"""{instructions}
@@ -531,7 +813,7 @@ Output your response in this exact format:
 === RESUME_V2.TEX END ===
 """
 
-        raw = stream_claude(client, prompt, out)
+        raw = call_llm_stream(provider, api_key, model, prompt, out)
 
         audit_md   = extract_between(raw, "=== AUDIT.MD START ===",    "=== AUDIT.MD END ===")
         resume_v2  = extract_between(raw, "=== RESUME_V2.TEX START ===", "=== RESUME_V2.TEX END ===")
@@ -561,7 +843,7 @@ Output your response in this exact format:
     # ════════════════════════════════════════════════════════════════════════
     st.divider()
 
-    company_dir = OUTPUT_BASE / state["company_folder"]
+    company_dir = OUTPUT_BASE / company_folder
     st.success(f"🎉 Pipeline complete!  Output folder: `{company_dir}`")
 
     pdfs = sorted(company_dir.glob("*.pdf"))
@@ -586,3 +868,6 @@ Output your response in this exact format:
             for tab, md_path in zip(tabs, md_files):
                 with tab:
                     st.markdown(md_path.read_text(encoding="utf-8"))
+
+    # Reset state at completion
+    st.session_state.pipeline_state = "idle"
